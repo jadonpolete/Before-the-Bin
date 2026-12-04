@@ -50,7 +50,7 @@
   <header class="site-header">
     <div class="masthead">
       <div class="brand"><span class="brand-icon"><svg class="logo-leaf"><use href="#i-leaf"/></svg></span><div><div class="brand-name">Before the Bin</div><div class="brand-sub">Use more · Waste less</div></div></div>
-      <div class="header-actions"><button class="btn btn-ghost" data-action="export"><svg><use href="#i-download"/></svg> Export CSV</button><button class="btn btn-primary" data-action="add"><svg><use href="#i-plus"/></svg> Add food item</button></div>
+      <div class="header-actions"><button class="btn btn-ghost" data-action="export"><svg><use href="#i-download"/></svg> Export CSV</button><button class="btn btn-primary" data-action="add"><svg><use href="#i-plus"/></svg> Add food item</button><button type="button" class="btn btn-ghost" data-action="logout" aria-label="Log out of Before the Bin">Log out</button></div>
     </div>
     <nav class="nav" aria-label="Main navigation">
       <button class="nav-button active" data-view="dashboard" aria-current="page"><svg><use href="#i-grid"/></svg> Dashboard</button>
@@ -97,7 +97,7 @@
 <script>
 
 (()=>{'use strict';
-const STORAGE='freshtrack-prototype-items-v1';
+const STORAGE='freshtrack-prototype-items-v1'; // legacy prototype key, not used in server mode
 const CATEGORIES=['Produce','Dairy','Protein','Bakery','Pantry','Frozen','Other'];
 const ICONS={Produce:'🥦',Dairy:'🥛',Protein:'🥚',Bakery:'🍞',Pantry:'🥫',Frozen:'🧊',Other:'🍽️'};
 const KNOWN_FOOD=[['milk','🥛'],['spinach','🥬'],['strawberr','🍓'],['egg','🥚'],['bread','🍞'],['yogurt','🥣'],['chicken','🍗'],['rice','🍚'],['apple','🍎'],['broccoli','🥦'],['carrot','🥕'],['cheese','🧀'],['banana','🍌'],['oat','🌾'],['lettuce','🥬'],['tomato','🍅'],['orange','🍊'],['pasta','🍝'],['salmon','🐟'],['grape','🍇'],['avocado','🥑']];
@@ -116,9 +116,22 @@ const demo=()=>{
  return [d('Organic milk','Dairy',1,'packages',1),d('Baby spinach','Produce',1,'packages',-2),d('Strawberries','Produce',2,'packages',2),d('Sourdough bread','Bakery',1,'packages',3),d('Greek yogurt','Dairy',4,'items',5),d('Large eggs','Protein',12,'items',7),d('Chicken breast','Protein',2,'lbs',10),d('Broccoli','Produce',2,'items',12),d('Cheddar cheese','Dairy',1,'packages',17),d('Honeycrisp apples','Produce',5,'items',20),d('Brown rice','Pantry',1,'packages',120),d('Frozen peas','Frozen',2,'packages',95),d('Bananas','Produce',4,'items',-1,'consumed',4),d('Rolled oats','Pantry',1,'packages',20,'consumed',11),d('Pasta','Pantry',2,'packages',30,'consumed',9),d('Oranges','Produce',3,'items',0,'consumed',6),d('Eggs (previous carton)','Protein',6,'items',-8,'consumed',14),d('Greek yogurt (previous)','Dairy',2,'items',-5,'consumed',12),d('Romaine lettuce','Produce',1,'items',-4,'wasted',7),d('Tomatoes','Produce',3,'items',-2,'wasted',4),d('Bagels','Bakery',1,'packages',-3,'wasted',10)]
 };
 const validItem=(o)=>o&&typeof o==='object'&&typeof o.id==='string'&&typeof o.name==='string'&&CATEGORIES.includes(o.category)&&['active','consumed','wasted'].includes(o.status)&&/^\d{4}-\d{2}-\d{2}$/.test(o.expires||'')&&Number.isFinite(Number(o.quantity))&&Number(o.quantity)>0;
-function load(){try{const saved=localStorage.getItem(STORAGE);if(saved!==null){const data=JSON.parse(saved);return Array.isArray(data)?data.filter(validItem):demo()}}catch(e){console.warn('Could not read saved data:',e)}const initial=demo();try{localStorage.setItem(STORAGE,JSON.stringify(initial))}catch(e){}return initial}
-let items=load(),view='dashboard',filter='active',sort='expiration',query='',toastTimer=null,previousFocus=null;
-function save(){try{localStorage.setItem(STORAGE,JSON.stringify(items))}catch(e){showToast('Changes could not be saved in this browser.')}}
+let items=[],view='dashboard',filter='active',sort='expiration',query='',toastTimer=null,previousFocus=null;
+let csrfToken='';
+async function api(path,options={}){
+ const headers={'Accept':'application/json',...(options.body?{'Content-Type':'application/json'}:{}),...(csrfToken?{'X-CSRF-Token':csrfToken}:{})};
+ let response;
+ try{response=await fetch(path,{credentials:'same-origin',...options,headers:{...headers,...options.headers}})}catch(err){throw new Error('Cannot reach the backend. Check that the server is running.')}
+ if(response.status===401){window.location.assign('/login');throw new Error('Please sign in again.')}
+ let data={};try{data=await response.json()}catch(_){}
+ if(!response.ok)throw new Error(data.error||`Server error (${response.status})`);
+ return data;
+}
+async function reloadItems(){const data=await api('/api/items');items=data.items;render()}
+async function initialize(){
+ try{const result=await api('/api/session');csrfToken=result.csrf_token;await reloadItems()}
+ catch(err){showToast(err.message);console.error(err)}
+}
 function showToast(message){$('#toastText').textContent=message;$('#toast').classList.remove('hidden');if(toastTimer)clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('#toast').classList.add('hidden'),3100)}
 function status(item){if(item.status==='consumed')return {label:'Consumed',kind:'good'};if(item.status==='wasted')return {label:'Wasted',kind:'bad'};const n=dayDiff(item.expires);if(n<0)return {label:'Past date',kind:'bad'};if(n<=3)return {label:'Expiring soon',kind:'warn'};return {label:'In stock',kind:'info'}}
 function emoji(item){const match=KNOWN_FOOD.find(([term])=>item.name.toLowerCase().includes(term));return match?match[1]:(ICONS[item.category]||'🍽️')}
@@ -179,27 +192,74 @@ function renderInventory(){const search=query.trim().toLowerCase();let a=items.f
 function renderInsights(){const s=stats();$('#insightStats').innerHTML=`<div class="mini-insight"><span>CONSUMED ITEMS</span><strong>${s.consumed}</strong><p>Records marked as consumed.</p></div><div class="mini-insight"><span>WASTED ITEMS</span><strong>${s.wasted}</strong><p>Records marked as discarded.</p></div><div class="mini-insight"><span>WASTE RATE</span><strong>${s.rate}%</strong><p>Of the ${s.total} completed records.</p></div>`;renderDonut('#insightsDonut');const counts=CATEGORIES.map(category=>({category,count:items.filter(i=>i.category===category&&i.status==='wasted').length})).filter(i=>i.count>0).sort((a,b)=>b.count-a.count);const max=Math.max(...counts.map(c=>c.count),1);$('#categoryGraph').innerHTML=counts.length?counts.map(c=>`<div class="graph-row"><div class="graph-title"><strong>${escapeHTML(c.category)}</strong><span>${c.count} item${c.count===1?'':'s'}</span></div><div class="graph-track"><div class="graph-fill" style="width:${(c.count/max)*100}%"></div></div></div>`).join(''):'<div class="graph-empty">No wasted items recorded yet. Categories will appear here when items are marked as wasted.</div>'}
 function render(){renderDashboard();renderInventory();renderInsights()}
 const TITLES={dashboard:'Dashboard',inventory:'Food inventory',insights:'Waste insights'};
-function navigate(next){
- if(!TITLES[next])return;view=next;
+function navigate(next, selectedTab=next){
+ if(!TITLES[next])return;
+ // A direct Inventory navigation always starts with the complete inventory.
+ // Expiring Soon and Waste Log intentionally pass a different selectedTab.
+ if(next==='inventory' && selectedTab==='inventory'){
+   filter='all';
+   query='';
+   $('#statusFilter').value='all';
+ }
+ view=next;
  document.querySelectorAll('.view').forEach(el=>el.classList.toggle('active',el.id===`view-${next}`));
- document.querySelectorAll('.nav-button').forEach(el=>{const current=el.dataset.view===next;el.classList.toggle('active',current);if(current)el.setAttribute('aria-current','page');else el.removeAttribute('aria-current')});
+ document.querySelectorAll('.nav-button').forEach(el=>{const current=(el.dataset.view===selectedTab)||(selectedTab==='attention'&&el.dataset.action==='showAttention')||(selectedTab==='waste'&&el.dataset.action==='showWaste');el.classList.toggle('active',current);if(current)el.setAttribute('aria-current','page');else el.removeAttribute('aria-current')});
  window.scrollTo({top:0,behavior:'smooth'});render();
 }
 
 function openModal(item=null){previousFocus=document.activeElement;$('#foodForm').reset();$('#modalError').classList.add('hidden');$('#modalTitle').textContent=item?'Edit food item':'Add food item';$('#itemId').value=item?.id||'';$('#foodName').value=item?.name||'';$('#foodCategory').value=item?.category||'Produce';$('#foodQuantity').value=item?.quantity??1;$('#foodUnit').value=item?.unit||'items';$('#foodPurchased').value=item?.purchased||today();$('#foodExpires').value=item?.expires||offsetDate(5);$('#foodNotes').value=item?.notes||'';$('#foodModal').classList.remove('hidden');document.body.style.overflow='hidden';$('#foodName').focus()}
 function closeModal(){$('#foodModal').classList.add('hidden');document.body.style.overflow='';if(previousFocus?.focus)previousFocus.focus()}
-function finish(id,newStatus){const item=items.find(i=>i.id===id);if(!item)return;item.status=newStatus;item.completedAt=newStatus==='active'?null:today();item.updatedAt=Date.now();save();render();showToast(newStatus==='consumed'?`${item.name} marked as consumed.`:newStatus==='wasted'?`${item.name} marked as wasted.`:`${item.name} restored to your pantry.`)}
+async function finish(id,newStatus){
+ const item=items.find(i=>i.id===id);if(!item)return;
+ try{await api(`/api/items/${encodeURIComponent(id)}/status`,{method:'PATCH',body:JSON.stringify({status:newStatus})});await reloadItems();showToast(newStatus==='consumed'?`${item.name} marked as consumed.`:newStatus==='wasted'?`${item.name} marked as wasted.`:`${item.name} restored to your pantry.`)}
+ catch(err){showToast(err.message)}
+}
 function csvCell(x){const s=String(x??'');return `"${s.replace(/"/g,'""')}"`}
 function exportCsv(){const headers=['Name','Category','Quantity','Unit','Purchase date','Expiration date','Status','Completed date','Notes'];const records=items.map(i=>[i.name,i.category,i.quantity,i.unit,i.purchased,i.expires,i.status,i.completedAt||'',i.notes||'']);const csv='\uFEFF'+[headers,...records].map(arr=>arr.map(csvCell).join(',')).join('\r\n');const blob=new Blob([csv],{type:'text/csv;charset=utf-8'});const url=URL.createObjectURL(blob);const a=document.createElement('a');a.href=url;a.download=`Before_the_Bin_Records_${today()}.csv`;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);showToast('Your food records were exported as CSV.')}
-function handleAction(action,id){const item=id?items.find(x=>x.id===id):null;switch(action){case'add':openModal();break;case'edit':if(item)openModal(item);break;case'consume':finish(id,'consumed');break;case'waste':finish(id,'wasted');break;case'reactivate':finish(id,'active');break;case'delete':if(item&&confirm(`Delete "${item.name}" permanently?`)){items=items.filter(i=>i.id!==id);save();render();showToast('Food item deleted.')}break;case'showAttention':filter='attention';$('#statusFilter').value=filter;navigate('inventory');break;case'showWaste':filter='wasted';$('#statusFilter').value=filter;navigate('inventory');break;case'export':exportCsv();break;case'reset':if(confirm('Restore the original sample records? Your current records will be replaced.')){items=demo();save();query='';filter='active';$('#statusFilter').value='active';render();navigate('dashboard');showToast('Sample data restored.')}break;case'clear':if(confirm('Delete ALL food records from this browser? This cannot be undone.')){items=[];save();render();navigate('inventory');showToast('All records cleared.')}break}}
+async function handleAction(action,id){
+ const item=id?items.find(x=>x.id===id):null;
+ try{switch(action){
+ case'add':openModal();break;
+ case'edit':if(item)openModal(item);break;
+ case'consume':await finish(id,'consumed');break;
+ case'waste':await finish(id,'wasted');break;
+ case'reactivate':await finish(id,'active');break;
+ case'delete':if(item&&confirm(`Delete "${item.name}" permanently?`)){await api(`/api/items/${encodeURIComponent(id)}`,{method:'DELETE'});await reloadItems();showToast('Food item deleted.')}break;
+ case'showAttention':filter='attention';$('#statusFilter').value=filter;navigate('inventory','attention');break;
+ case'showWaste':filter='wasted';$('#statusFilter').value=filter;navigate('inventory','waste');break;
+ case'logout':{
+   if(!csrfToken){showToast('Session not ready. Refresh and try again.');break;}
+   const form=document.createElement('form');
+   form.method='POST';form.action='/logout';form.style.display='none';
+   const tokenInput=document.createElement('input');
+   tokenInput.type='hidden';tokenInput.name='csrf_token';tokenInput.value=csrfToken;
+   form.appendChild(tokenInput);document.body.appendChild(form);form.submit();
+   break;
+ }
+ case'export':exportCsv();break;
+ case'reset':if(confirm('Replace ALL database records with sample records? This cannot be undone.')){await api('/api/reset-demo',{method:'POST'});query='';filter='active';$('#statusFilter').value='active';await reloadItems();navigate('dashboard');showToast('Sample data restored in MySQL.')}break;
+ case'clear':if(confirm('Delete ALL food records from the database? This cannot be undone.')){await api('/api/items',{method:'DELETE'});await reloadItems();navigate('inventory');showToast('All records deleted.')}break;
+ }}catch(err){showToast(err.message)}
+}
 document.addEventListener('click',e=>{const viewButton=e.target.closest('[data-view]');if(viewButton){navigate(viewButton.dataset.view);return}const action=e.target.closest('[data-action]');if(action){handleAction(action.dataset.action,action.dataset.id)}});
-$('#statusFilter').addEventListener('change',e=>{filter=e.target.value;renderInventory()});
+$('#statusFilter').addEventListener('change',e=>{filter=e.target.value;query='';renderInventory()});
 $('#sortSelect').addEventListener('change',e=>{sort=e.target.value;renderInventory()});
 $('#closeModal').addEventListener('click',closeModal);$('#cancelModal').addEventListener('click',closeModal);
 $('#foodModal').addEventListener('click',e=>{if(e.target===$('#foodModal'))closeModal()});
 document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!$('#foodModal').classList.contains('hidden'))closeModal()});
-$('#foodForm').addEventListener('submit',e=>{e.preventDefault();const id=$('#itemId').value;const existing=items.find(i=>i.id===id);const newItem={id:existing?.id||uid(),name:$('#foodName').value.trim(),category:$('#foodCategory').value,quantity:Number($('#foodQuantity').value),unit:$('#foodUnit').value,purchased:$('#foodPurchased').value,expires:$('#foodExpires').value,notes:$('#foodNotes').value.trim(),status:existing?.status||'active',completedAt:existing?.completedAt||null,updatedAt:Date.now()};const error=$('#modalError');if(!newItem.name||!CATEGORIES.includes(newItem.category)||!Number.isFinite(newItem.quantity)||newItem.quantity<=0||!parseLocalDate(newItem.expires)||!parseLocalDate(newItem.purchased)){error.textContent='Please enter a valid name, quantity, and both dates.';error.classList.remove('hidden');return}if(newItem.purchased>newItem.expires){error.textContent='The expiration date cannot be earlier than the purchase date.';error.classList.remove('hidden');return}if(existing){Object.assign(existing,newItem)}else{items.unshift(newItem)}save();closeModal();render();showToast(existing?'Food item updated.':'Food item added to your pantry.')});
-render();
+$('#foodForm').addEventListener('submit',async e=>{
+ e.preventDefault();const id=$('#itemId').value;const existing=items.find(i=>i.id===id);
+ const newItem={name:$('#foodName').value.trim(),category:$('#foodCategory').value,quantity:Number($('#foodQuantity').value),unit:$('#foodUnit').value,purchased:$('#foodPurchased').value,expires:$('#foodExpires').value,notes:$('#foodNotes').value.trim()};
+ const error=$('#modalError');
+ if(!newItem.name||!CATEGORIES.includes(newItem.category)||!Number.isFinite(newItem.quantity)||newItem.quantity<=0||!parseLocalDate(newItem.expires)||!parseLocalDate(newItem.purchased)){
+ error.textContent='Please enter a valid name, quantity, and both dates.';error.classList.remove('hidden');return}
+ if(newItem.purchased>newItem.expires){error.textContent='The expiration date cannot be earlier than the purchase date.';error.classList.remove('hidden');return}
+ const button=$('#foodForm').querySelector('button[type="submit"]');if(button)button.disabled=true;
+ try{await api(existing?`/api/items/${encodeURIComponent(id)}`:'/api/items',{method:existing?'PUT':'POST',body:JSON.stringify(newItem)});closeModal();await reloadItems();showToast(existing?'Food item updated.':'Food item added to your pantry.')}
+ catch(err){error.textContent=err.message;error.classList.remove('hidden')}
+ finally{if(button)button.disabled=false}
+});
+initialize();
 })();
 
 </script>
